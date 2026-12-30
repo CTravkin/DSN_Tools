@@ -1,25 +1,46 @@
 # Remote WoL Gateway
 
-[English](README.md) | [Русский](README.ru.md) | [DSN Tools](../README.md)
+**English** · [Русский](README.ru.md) · [DSN Tools](../README.md)
 
-`remote-wol-gateway` exposes a small bearer-authenticated HTTP API for checking and waking one configured machine. It sends Wake-on-LAN locally over UDP or through a constrained SSH sender and confirms reachability through ICMP and/or TCP probes.
+Remote WoL Gateway exposes an HTTP API to check and wake one computer. The gateway sends a Wake-on-LAN packet on its own network or through a dedicated SSH sender.
 
-The listener is IPv4-only and handles HTTP requests concurrently, while allowing only one wake operation at a time. Keep it bound to loopback or place it behind a trusted tunnel or TLS endpoint; the service itself serves plain HTTP.
+## Features
 
-## Requirements
+The gateway checks reachability over ICMP or TCP. It skips the wake packet if the computer already responds. Status queries remain available during a wake operation, but a second wake request is rejected.
 
-- Linux, Python 3.10+, and systemd
-- Local mode: access to the required IPv4 broadcast address
-- Ping checks: `/usr/bin/ping`
-- SSH mode: `/usr/bin/ssh`, a dedicated key, pinned `known_hosts`, and [`remote-wol-sender`](remote-wol-sender) on the sending host
+## System requirements
 
-## Configuration
+- Linux, Python 3.10 or later and systemd. The target computer must support Wake-on-LAN.
+- Local delivery requires access to the IPv4 broadcast address. ICMP checks require `/usr/bin/ping`.
+- SSH delivery requires `/usr/bin/ssh`, a dedicated key, a pinned `known_hosts` file and the [sender script](remote-wol-sender) on the target network.
 
-Copy [`remote-wol-gateway.env.example`](remote-wol-gateway.env.example).
+## Installation
+
+Run the initial installation from `Remote_WoL_Gateway`. Preserve the existing configuration file on upgrades.
+
+```sh
+sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin remote-wol-gateway
+sudo install -m 0755 remote-wol-gateway /usr/local/sbin/remote-wol-gateway
+sudo install -d -o remote-wol-gateway -g remote-wol-gateway -m 0700 /etc/remote-wol-gateway
+sudo install -m 0600 remote-wol-gateway.env.example /etc/remote-wol-gateway/remote-wol-gateway.env
+sudo install -m 0644 remote-wol-gateway.service /etc/systemd/system/remote-wol-gateway.service
+```
+
+## Deployment
+
+Set a unique `WOL_TOKEN` of at least 32 printable ASCII characters without spaces, `WOL_TARGET_IP` and `WOL_TARGET_MAC` in `/etc/remote-wol-gateway/remote-wol-gateway.env`. Generate a token with `openssl rand -hex 32`. The gateway listens on `127.0.0.1:18080` and uses ping by default. Enable at least one probe.
+
+> [!WARNING]
+> The gateway uses plain HTTP with a bearer token. Keep the listener on loopback (`127.0.0.1`) and use a trusted tunnel or HTTPS proxy for remote access.
+
+<details>
+<summary>Gateway and probe settings</summary>
+
+[Configuration template](remote-wol-gateway.env.example)
 
 | Variable | Required | Default | Purpose |
 |---|---:|---|---|
-| `WOL_TOKEN` | yes | — | Non-placeholder bearer secret of at least 32 bytes |
+| `WOL_TOKEN` | yes | — | Random token of at least 32 ASCII characters |
 | `WOL_TARGET_IP` | yes | — | Target IPv4 probe address |
 | `WOL_TARGET_MAC` | yes | — | Target MAC address |
 | `WOL_TARGET_NAME` | no | `target` | Name returned by the API |
@@ -35,29 +56,28 @@ Copy [`remote-wol-gateway.env.example`](remote-wol-gateway.env.example).
 | `WOL_SSH_INTERFACE` | SSH | — | Interface used by the sender |
 | `WOL_SSH_EXECUTABLE` | no | `/usr/local/sbin/remote-wol-sender` | Remote helper path |
 
-Generate a token with `openssl rand -hex 32`. Enable at least one reachability probe.
+</details>
 
-## Install
+<details>
+<summary>Send packets over SSH</summary>
 
-```sh
-sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin remote-wol-gateway
-sudo install -m 0755 remote-wol-gateway /usr/local/sbin/remote-wol-gateway
-sudo install -d -o remote-wol-gateway -g remote-wol-gateway -m 0700 /etc/remote-wol-gateway
-sudo install -m 0600 remote-wol-gateway.env.example /etc/remote-wol-gateway/remote-wol-gateway.env
-sudo install -m 0644 remote-wol-gateway.service /etc/systemd/system/remote-wol-gateway.service
-```
-
-In SSH mode, put the private key and `known_hosts` in `/etc/remote-wol-gateway`, readable only by the service account. On the sender host, install the helper and restrict the public key to it:
+For `WOL_SEND_MODE=ssh`, place the private key and `known_hosts` in `/etc/remote-wol-gateway` with access restricted to the service account. Install the script on the sending host.
 
 ```sh
 sudo install -m 0755 remote-wol-sender /usr/local/sbin/remote-wol-sender
-# authorized_keys prefix:
+```
+
+Restrict the dedicated public key to this command in `authorized_keys`. Replace the placeholder with the actual public key.
+
+```text
 restrict,command="/usr/local/sbin/remote-wol-sender" ssh-ed25519 AAAA...
 ```
 
-The dedicated sender account must be allowed to execute `/usr/sbin/ether-wake` on the configured interface. Use the helper's `--check` action to verify the interface and SSH policy during setup.
+The account needs `/usr/sbin/ip` and permission to run `/usr/sbin/ether-wake` on the chosen interface. Call `remote-wol-sender --check <interface>` through the same SSH key to check the script, executable and interface without sending a packet.
 
-Edit the installed environment file, then enable the service:
+</details>
+
+Start the configured service and check the response to `GET /status`.
 
 ```sh
 sudo systemctl daemon-reload
@@ -65,35 +85,50 @@ sudo systemctl enable --now remote-wol-gateway.service
 sudo journalctl -u remote-wol-gateway.service
 ```
 
-## API
+## Data
 
-Set the same token in the calling shell without printing it:
+The service returns JSON and keeps no persistent request database. The gateway does not log the authorization header or token.
 
-```sh
-read -rsp 'WoL token: ' WOL_TOKEN; export WOL_TOKEN; echo
-curl -H "Authorization: Bearer $WOL_TOKEN" http://127.0.0.1:18080/status
-curl -X POST -H "Authorization: Bearer $WOL_TOKEN" http://127.0.0.1:18080/wol
+### Data exchange
+
+| Request | Result |
+|---|---|
+| `GET /status` | `200` with probe results. Read `online` to determine target availability |
+| `POST /wol` | `200` target reachable, `202` sent but still waiting, `409` wake already in progress, `502` send failed |
+
+Both requests require `Authorization: Bearer <token>`. Authentication failures return `401`, unknown paths `404` and unsupported route methods `405`.
+
+## Usage
+
+### Examples
+
+Check status in Bash with a hidden token prompt.
+
+```bash
+read -rsp 'WoL token: ' WOL_TOKEN
+echo
+printf 'Authorization: Bearer %s\n' "$WOL_TOKEN" | curl -H @- http://127.0.0.1:18080/status
 ```
 
-| Request | Success | Other results |
-|---|---|---|
-| `GET /status` | `200` with probe results | `401`, `404`, or `405` |
-| `POST /wol` | `200` when already/now online; `202` when sent but still offline | `409` wake already running; `502` send failed |
+To wake the target, send a separate request from the same shell. For a status check only, clear the variable with `unset WOL_TOKEN`.
 
-Responses are JSON. Authentication headers and token values are never logged.
+```bash
+printf 'Authorization: Bearer %s\n' "$WOL_TOKEN" | curl -X POST -H @- http://127.0.0.1:18080/wol
+unset WOL_TOKEN
+```
 
-## Test and remove
+### Updates and removal
+
+Disable and stop the service before removing its systemd unit, executable, configuration directory and key entry on the sender.
+
+### Troubleshooting
+
+A `202` response means the wait expired. Check `GET /status` again. If ICMP is blocked, set `WOL_CHECK_PORTS` to a reachable TCP port. Even a successful probe cannot establish that all services are ready.
+
+## Development
+
+### Verification
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
-
-To remove the service, disable it before deleting the unit, executable, environment directory, and any sender-host key authorization. No persistent application data is created.
-
-If an SSH wake fails, run the configured helper manually with `--check <interface>`. A `202` response means the packet was sent but none of the configured probes succeeded before the deadline.
-
-## Limitations
-
-- Packet delivery does not prove that firmware or the operating system completed startup
-- ICMP-only checks produce false negatives when ping is blocked
-- Tray, browser, and other user-facing access should go through a separate trusted HTTPS or tunnel layer

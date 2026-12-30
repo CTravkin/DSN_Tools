@@ -1,23 +1,28 @@
 # MSStore EXE Launcher
 
-[English](README.md) | [Русский](README.ru.md) | [DSN Tools](../README.md)
+**English** · [Русский](README.ru.md) · [DSN Tools](../README.md)
 
-MSStore EXE Launcher builds a small standalone EXE that opens a packaged Windows application by its exact application user model ID (AUMID). This is useful where a tool accepts executable paths but cannot launch `shell:AppsFolder` entries directly.
+Build a standalone EXE for a packaged Windows app. Use it in programs that accept an executable path but cannot open `shell:AppsFolder` entries.
 
-The main builder targets packaged applications. [`Extras`](Extras/) retains two narrower techniques for ordinary desktop applications: activating an existing window and invoking a tray-menu action before starting another process.
+## Features
 
-## Requirements
+| Launcher | What happens when it runs |
+|---|---|
+| Packaged app | Windows Shell opens the app by its registered application user model ID (AUMID) |
+| Desktop window | The launcher activates the first matching window or starts the program |
+| Notification area | If there is no window, the launcher invokes a command from the tray icon menu. If there is no icon either, it starts the program |
 
-- Windows 10 or 11 and Windows PowerShell 5.1
-- .NET Framework C# compiler under `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319` or `Framework\v4.0.30319`
-- Optional existing `.ico` file for the generated EXE
-- Tray mode: exact UI Automation names in the current Windows display language
+## System requirements
 
-Build-time values are embedded in the EXE and visible to anyone who can inspect it. Do not use them for secrets.
+Windows 10 or 11. Building requires Windows PowerShell 5.1 and the .NET Framework C# compiler in `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319` or `Framework\v4.0.30319`. A custom icon requires an existing `.ico` file.
 
-## Packaged application launcher
+## Usage
 
-List registered names and AUMIDs with `Get-StartApps`, then build by exact AUMID:
+Each build produces one EXE. Launch settings are readable in the binary, so keep secrets out of them. Overwriting an existing file requires `-Force`.
+
+### Packaged app
+
+Run `Get-StartApps` in `MSStore_EXE_Launcher`. Use the exact AUMID for `-AppId` and choose an output path. Omit `-IconPath` to use the default icon.
 
 ```powershell
 Get-StartApps
@@ -27,15 +32,20 @@ Get-StartApps
   -IconPath 'C:\Path\Example.ico'
 ```
 
-An exact unique registered name can be used instead:
+An exact, unique registered name also works with `-AppName`. Run the generated EXE with `--print-aumid` to check the ID without opening the app.
 
 ```powershell
 .\Build-Launcher.ps1 -AppName 'Exact registered name' -OutputPath '.\Example.exe'
 ```
 
-The builder rejects malformed or ambiguous AUMIDs. Existing output is not replaced unless `-Force` is supplied. The generated EXE returns `0` after handing the request to the Windows shell and `1` if launch setup fails. `--print-aumid` prints the embedded ID without launching.
+### Desktop and tray launchers
 
-## Extra: desktop window launcher
+[Extras](Extras/) contains two builders for desktop programs. Both launchers print their settings with `--print-config`.
+
+<details>
+<summary>Activate an existing window</summary>
+
+`WindowClass` and `WindowTitle` are optional filters. Use `-IncludeHiddenWindow` to include hidden windows.
 
 ```powershell
 .\Extras\Desktop_EXE_Launcher\Build-DesktopLauncher.ps1 `
@@ -47,9 +57,12 @@ The builder rejects malformed or ambiguous AUMIDs. Existing output is not replac
   -OutputPath '.\Example Desktop.exe'
 ```
 
-The launcher activates the first matching top-level window or starts the configured executable. `WindowClass` and `WindowTitle` are optional; `-IncludeHiddenWindow` permits hidden matches. Exit codes: `0` success, `1` start failure, `2` missing target, `3` Windows rejected foreground activation.
+</details>
 
-## Extra: tray action launcher
+<details>
+<summary>Invoke a tray menu command</summary>
+
+Use the exact UI Automation names of the icon and menu item in the current UI language. The launcher searches only Windows notification areas, invokes the nearest matching menu item and restores the pointer position.
 
 ```powershell
 .\Extras\Tray_EXE_Launcher\Build-TrayLauncher.ps1 `
@@ -60,22 +73,30 @@ The launcher activates the first matching top-level window or starts the configu
   -OutputPath '.\Example Tray.exe'
 ```
 
-If no matching window exists, the launcher looks only in Windows notification areas, opens the matching icon's context menu, invokes the nearest matching menu item, and restores the pointer position. If neither a window nor tray icon exists, it starts the process. Exit code `4` means the tray action or resulting activation failed; codes `0`–`3` match desktop mode.
+</details>
 
-Desktop and tray launchers support `--print-config`. All builders accept `-Force` for deliberate replacement.
+### Updates and removal
 
-## Test and remove
+Rebuild the EXE to change its settings. Delete the file to remove it. The launcher keeps no separate state.
+
+### Troubleshooting
+
+Use `-AppId` if the name is ambiguous. The builder checks the AUMID format.
+
+| EXE exit code | Meaning |
+|---|---|
+| `0` | Success. For a packaged app this confirms handoff to Windows Shell |
+| `1` | Launch failed |
+| `2` | Target missing (desktop and tray launchers) |
+| `3` | Windows denied foreground activation |
+| `4` | Tray action or subsequent activation failed. Check the UI Automation names |
+
+## Development
+
+### Verification
+
+The tests build all three variants and check embedded settings and action selection. Opening a real installed app and interacting with a live tray icon require separate checks.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-LauncherBuilders.ps1
 ```
-
-The tests compile all three variants and verify embedded configuration and decision logic. They do not automate a real installed Store application or notification icon.
-
-Generated launchers have no installer or persistent state. Remove an EXE by deleting it.
-
-## Troubleshooting
-
-- An ambiguous `-AppName` must be replaced with the exact `-AppId`
-- Exit `3` is usually a Windows foreground-focus restriction, not a build error
-- Tray names depend on application accessibility metadata and display language; inspect the live UI Automation names when exit `4` persists
