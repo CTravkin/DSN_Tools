@@ -1,21 +1,15 @@
 # DSN Tools
 
-[English](README.md) | [Русский](README.ru.md)
+**English** · [Русский](README.ru.md)
 
-Small tools for recurring system and desktop tasks.
+Independent utilities for Windows and Linux. Each directory includes instructions, examples and tests.
 
-## Utilities
+## Components
 
 | Utility | Platform | Purpose |
 |---|---|---|
-| [Syncthing ACL Refresh](Syncthing_ACL_Refresh/README.md) | Linux | Reconciles named POSIX ACL entries with Syncthing folders and ignore rules |
-| [Remote WoL Gateway](Remote_WoL_Gateway/README.md) | Linux | Exposes an authenticated API for checking and waking one machine |
-| [Windows Icon Recovery](Windows_Icon_Recovery/README.md) | Windows | Captures, audits, backs up, restores, and rolls back folder and shortcut icons |
-| [Windows Audio Profile](Windows_Audio_Profile/README.md) | Windows | Exports, validates, applies, prioritizes, and rolls back audio endpoint settings |
-| [MSStore EXE Launcher](MSStore_EXE_Launcher/README.md) | Windows | Builds EXE launchers for packaged apps, with optional desktop and tray modes |
-
-Each directory is self-contained. Use its README for requirements, configuration, commands, and limitations.
-
-## License
-
-[MIT](LICENSE) — Copyright (c) 2026 Constantine Travkin.
+| [MSStore EXE Launcher](MSStore_EXE_Launcher/README.md) | Windows | Build an EXE to launch an app or activate an existing window |
+| [Windows Audio Profile](Windows_Audio_Profile/README.md) | Windows | Save and restore playback and recording preferences |
+| [Windows Icon Recovery](Windows_Icon_Recovery/README.md) | Windows | Check and restore folder and shortcut icons |
+| [Remote WoL Gateway](Remote_WoL_Gateway/README.md) | Linux | Check a computer's availability and wake it through an HTTP API |
+| [Syncthing ACL Refresh](Syncthing_ACL_Refresh/README.md) | Linux | Manage file access according to Syncthing ignore rules |

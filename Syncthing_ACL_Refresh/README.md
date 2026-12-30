@@ -1,22 +1,59 @@
 # Syncthing ACL Refresh
 
-[English](README.md) | [Русский](README.ru.md) | [DSN Tools](../README.md)
+**English** · [Русский](README.ru.md) · [DSN Tools](../README.md)
 
-`syncthing-acl-refresh` reconciles named POSIX ACL entries with local Syncthing folders and their effective ignore rules. Included files receive the configured users' access; excluded files lose only ACL entries managed by this utility.
+Grant local users access to files included by Syncthing. When ignore rules change, the tool removes only the POSIX ACL entries it manages from excluded files.
 
-The process runs as root and manages only folders listed by exact Syncthing folder ID and absolute path in a root-owned allowlist. It rejects the filesystem root, symlinks in a managed path, non-loopback Syncthing endpoints, plain HTTP, and ACL mask changes that would widen unrelated access.
+## Features
 
-## Requirements
+- Reconcile only approved folders whose IDs and paths match Syncthing exactly.
+- Make a directory or a whole tree read-only for selected users while preserving other users’ effective permissions.
+- Reconcile permissions on a timer and revoke recorded grants before removal.
 
-- Linux, Python 3.10+, and systemd
-- `getfacl` and `setfacl`
-- Syncthing GUI HTTPS bound to a loopback IP
-- A root-owned copy of the Syncthing GUI certificate
-- Existing local accounts named in `ACL_USERS`
+## System requirements
 
-## Configuration
+Linux, Python 3.10 or later, systemd, `getfacl`, `setfacl` and existing local accounts. The tool runs as root. Syncthing must expose its GUI over HTTPS on a loopback IP with a root-controlled copy of the GUI certificate.
 
-Copy [`syncthing-acl-refresh.env.example`](syncthing-acl-refresh.env.example) and [`folders.conf.example`](folders.conf.example).
+### Limitations
+
+- Objects moved out of a managed folder may retain ACLs. Hard links to the same inode share permissions even outside the folder.
+- Ownership and unrelated default ACLs remain in effect. Special files receive no managed grants.
+- Nested negated patterns can require `r-x` access to list directories throughout the tree. This does not grant access to excluded file contents.
+
+New files can inherit access from their parent directory until the next pass, even when Syncthing ignores them. Keep secrets outside managed trees.
+
+The ACL mask appears in the group bits reported by `stat`. Granting read access to a `0600` file typically changes its reported mode to `0640`.
+
+> [!WARNING]
+> OpenSSH and other programs may reject a private file after this mode change. Use a separate export for backups that must preserve the original mode bits.
+
+## Installation
+
+Install the script, templates, service and timer from `Syncthing_ACL_Refresh`. Replace `/path/to/syncthing-https-cert.pem` with the verified Syncthing certificate path. Preserve the configuration and state database on upgrades.
+
+<details>
+<summary>Install the executable, templates and systemd units</summary>
+
+```sh
+sudo install -m 0755 syncthing-acl-refresh /usr/local/sbin/syncthing-acl-refresh
+sudo install -d -m 0700 /etc/syncthing-acl-refresh /var/lib/syncthing-acl-refresh
+sudo install -m 0600 syncthing-acl-refresh.env.example /etc/syncthing-acl-refresh/syncthing-acl-refresh.env
+sudo install -m 0600 folders.conf.example /etc/syncthing-acl-refresh/folders.conf
+sudo install -m 0600 /path/to/syncthing-https-cert.pem /etc/syncthing-acl-refresh/https-cert.pem
+sudo install -m 0644 syncthing-acl-refresh.service /etc/systemd/system/syncthing-acl-refresh.service
+sudo install -m 0644 syncthing-acl-refresh.timer /etc/systemd/system/syncthing-acl-refresh.timer
+```
+
+</details>
+
+## Deployment
+
+1. Set a comma-separated `ACL_USERS` list in `/etc/syncthing-acl-refresh/syncthing-acl-refresh.env`. See the [template](syncthing-acl-refresh.env.example) for other settings.
+2. Enter one `folder-id=/absolute/path` pair per line in the [folder allowlist](folders.conf.example). The installed `/etc/syncthing-acl-refresh/folders.conf` must be owned by root and must not be writable by group or others.
+3. Check every pair against Syncthing. Paths must not overlap, contain symlinks or point to `/`. Unlisted folders are skipped.
+
+<details>
+<summary>Environment settings and read-only rules</summary>
 
 | Variable | Required | Default | Purpose |
 |---|---:|---|---|
@@ -29,55 +66,46 @@ Copy [`syncthing-acl-refresh.env.example`](syncthing-acl-refresh.env.example) an
 | `ACL_READONLY_DIRECTORIES` | no | empty | Comma-separated absolute directories that receive read/search access without write |
 | `ACL_READONLY_TREES` | no | empty | Comma-separated absolute subtrees with read-only managed access |
 
-The allowlist format is `folder-id=/absolute/path`, one entry per folder that this utility should manage. The file must be owned by root and not writable by group or others. Each listed ID and path must match Syncthing configuration; unlisted Syncthing folders are ignored. Managed folder paths must not overlap.
+Command-line options take precedence. Pass `--env-file` for direct execution. The systemd service loads the file automatically.
 
-CLI options override environment-file values. `--env-file` is intended for direct invocations; systemd loads the installed environment file itself.
+`ACL_READONLY_DIRECTORIES` (`--readonly-directories`) selects existing directories inside approved folders. Only the directory itself gets `r-x` for managed users and an access mask without write. Descendants and default inheritance keep their normal policy. A conflicting unrelated writer blocks the change. List changes take effect without `--force`.
 
-Missing, malformed, or inconsistent ignore API responses stop reconciliation before ACL changes. Empty policies, including comment-only include files, remain valid. Effective patterns require a nonempty `expanded` response.
+`ACL_READONLY_TREES` (`--readonly-trees`) includes eligible descendants. Files get `r--`, directories and managed default entries get `r-x`. The mask retains write when unrelated users need it. Ignore and traversal rules take priority over both modes. Tree rules override directory rules.
 
-`ACL_READONLY_DIRECTORIES` (CLI: `--readonly-directories`) applies only to the exact listed directories, which must exist inside managed folders without symlinks. Managed users receive `r-x`, and the access ACL mask has no write bit. Ignore rules and traversal-only access take precedence over this setting. Descendants follow their normal ignore/access policy; default ACL inheritance remains unchanged. A conflicting unmanaged writer causes an error instead of silently revoking its permissions. The setting is included in reconciliation decisions, so adding or removing it takes effect without `--force`.
+The tool checks owner permissions before writing and leaves them intact. Both read-only modes reject UID 0 and writable managed owners. Mask changes cannot widen unrelated users’ effective permissions.
 
-`ACL_READONLY_TREES` (CLI: `--readonly-trees`) applies to the listed directories and all included descendants. Files receive `r--`, directories and managed default ACL entries receive `r-x`. Ignore and traversal policies retain priority; a recursive policy takes precedence over an exact-directory setting. Unrelated users retain their effective permissions, including write access. Unneeded mask write bits are removed when doing so preserves unrelated access.
+</details>
 
-All access modes check managed file owners before changing ACLs: incompatible owner permissions cause an error without rewriting the owner's rights. Read-only modes reject UID 0 and writable managed owners; ACLs cannot impose a read-only boundary on those principals. Exclusion removes managed ACL entries, and does not revoke access already held through ownership. The upgrade invalidates old cache timestamps once while retaining revocation provenance; subsequent runs reuse the cache. Files created with restrictive modes or changed by another service may need the next reconciliation to restore read access.
+Run the first pass manually. Exit code `0` means success and `1` indicates at least one failed path.
 
-POSIX ACL masks appear in the group mode bits reported by `stat`. Granting a named user read access to a `0600` file normally makes that mode `0640`. Applications that demand private modes, including OpenSSH private-key loading, can reject such files. Recursive read-only ACLs therefore do not provide a transparent backup view of arbitrary private system files; use a separate export when original mode bits must remain untouched.
-
-Directories needed to reach possible negated matches receive `r-x`: Syncthing's scanner and watcher must list them. This does not grant access to ignored files. Nested negations can require directory listing across the managed tree because Syncthing cannot prune those directories. When upgrading from execute-only traversal, run one full canonical reconciliation with `--force` to refresh cached ACLs; subsequent runs use the normal cache.
-
-Legacy state is migrated with the current `ACL_USERS` value. Revoke recorded ACLs before upgrading if the managed user list also changes.
-
-## Install and run
-
-```sh
-sudo install -m 0755 syncthing-acl-refresh /usr/local/sbin/syncthing-acl-refresh
-sudo install -d -m 0700 /etc/syncthing-acl-refresh /var/lib/syncthing-acl-refresh
-sudo install -m 0600 syncthing-acl-refresh.env.example /etc/syncthing-acl-refresh/syncthing-acl-refresh.env
-sudo install -m 0600 folders.conf.example /etc/syncthing-acl-refresh/folders.conf
-sudo install -m 0600 /path/to/syncthing-https-cert.pem /etc/syncthing-acl-refresh/https-cert.pem
-sudo install -m 0644 syncthing-acl-refresh.service /etc/systemd/system/syncthing-acl-refresh.service
-sudo install -m 0644 syncthing-acl-refresh.timer /etc/systemd/system/syncthing-acl-refresh.timer
-```
-
-Edit both installed configuration files, then run a one-shot check before enabling the service:
+> [!IMPORTANT]
+> `--force` bypasses the metadata cache and applies ACL changes immediately across all approved folders. Review the complete folder and user lists before running it.
 
 ```sh
 sudo /usr/local/sbin/syncthing-acl-refresh \
   --env-file /etc/syncthing-acl-refresh/syncthing-acl-refresh.env \
   --force
+```
 
+Enable the timer after reconciliation succeeds. It runs the service every 15 minutes. New objects inherit default ACLs between runs.
+
+```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now syncthing-acl-refresh.timer
 sudo journalctl -u syncthing-acl-refresh.service
 ```
 
-The timer runs a full reconciliation every 15 minutes. Default directory ACLs provide access to new children between runs; the next pass corrects any drift.
+## Data
 
-## Audit, revoke, and uninstall
+`STATE_PATH` holds the SQLite cache and the records needed to revoke grants. Reconciliation reads ignore rules from the Syncthing API. Incomplete or inconsistent responses stop it before changes. Empty policies are valid, including comment-only include files. Effective rules require a nonempty `expanded` list.
 
-The command exits `0` when reconciliation succeeds and `1` when any path fails. `--force` bypasses the metadata cache.
+## Usage
 
-Before removing a folder from the allowlist or uninstalling the utility, stop the service and revoke every ACL entry recorded in its state:
+### Updates and removal
+
+Older state is migrated using the current `ACL_USERS`. If the user list is also changing, revoke grants under the old configuration first. A downgrade requires a matching database snapshot. Run one pass with `--force` when upgrading from execute-only traversal.
+
+Before removing a folder or uninstalling the tool, stop the timer, wait for any active pass to finish and revoke **all** recorded grants. If folders remain, reconcile the revised list and re-enable the timer.
 
 ```sh
 sudo systemctl disable --now syncthing-acl-refresh.timer
@@ -86,22 +114,18 @@ sudo /usr/local/sbin/syncthing-acl-refresh \
   --revoke-all
 ```
 
-Exit code `1` means some recorded path could not be safely identified or cleaned. Keep the state database and resolve those paths before deleting the installation.
+If revocation returns `1`, keep the database and investigate unresolved paths before removal. A tool-created default ACL is removed in full only if its owner, group, other and mask entries match the last recorded policy and there are no unrelated named entries. Administrator changes and entries with an uncertain mask are preserved.
 
-Revocation removes a utility-created default ACL scaffold only while its base owner/group/other entries and mask match the last recorded directory policy and no unrelated named entries remain. Later administrator changes are preserved. If the previous policy cannot establish the expected mask, the base scaffold is kept.
+### Troubleshooting
 
-## Test
+Files created with restrictive permissions or changed by another service may regain read access on the next pass.
+
+## Development
+
+### Verification
+
+Isolated integration tests require root, two existing non-root accounts, a third local account, `getfacl`, `setfacl`, `runuser` and `openssl`. The third account is selected automatically and receives no access.
 
 ```sh
 sudo ACL_TEST_USERS=nobody,daemon python3 -m unittest discover -s tests -v
 ```
-
-ACL integration tests require root, two existing non-root managed users, one additional local account, `getfacl`, `setfacl`, `runuser`, and `openssl`. The additional account is selected automatically and is never granted access.
-
-## Limitations
-
-- An object moved outside a managed root may retain its ACL because state is path-based
-- Hard links share one inode, so changing an in-root link also changes links to that inode elsewhere
-- Existing unrelated default ACLs remain in effect
-- Special files never receive managed access
-- When reverting to an older utility, restore its matching state snapshot; older code cannot read newer recursive read-only access levels

@@ -1,37 +1,32 @@
 # Windows Icon Recovery
 
-[English](README.md) | [Русский](README.ru.md) | [DSN Tools](../README.md)
+**English** · [Русский](README.ru.md) · [DSN Tools](../README.md)
 
-Windows Icon Recovery captures, audits, restores, and rolls back folder `IconResource` and shortcut `.lnk` `IconLocation` assignments from a versioned JSON manifest.
+Save Windows folder and shortcut icon assignments in a manifest. Use it to find missing assignments, restore them and undo the changes.
 
-Restore is fail-closed: every target and icon-source file is checked before any write. Missing assignments and incorrect Explorer attributes are repairable; a different non-empty icon is a conflict and nothing is changed. Every affected file and its attributes are backed up before restoration.
+## Features
 
-## Requirements
+The tool checks every target and icon source before writing. It restores missing assignments and Explorer attributes. If any target already uses a different icon, the entire restore stops before the first write.
 
-- Windows 10 or 11 and Windows PowerShell 5.1
-- Permission to update target folders, `desktop.ini`, `.lnk` files, and their attributes
-- Absolute target and icon-source paths after environment expansion
-- A writable backup directory
+## System requirements
 
-The tool verifies that an icon source file exists. It does not validate that a requested resource index exists inside an EXE or DLL.
+Windows 10 or 11, Windows PowerShell 5.1, a writable backup directory and permission to modify the target folders, `desktop.ini`, `.lnk` and their attributes.
 
-## Manifest
+### Limitations
 
-```json
-{
-  "version": 1,
-  "folders": [
-    { "path": "%USERPROFILE%\\Example", "icon": "%SystemRoot%\\system32\\shell32.dll,3" }
-  ],
-  "shortcuts": [
-    { "path": "%USERPROFILE%\\Desktop\\Example.lnk", "icon": "%SystemRoot%\\system32\\shell32.dll,3" }
-  ]
-}
-```
+The tool checks that the icon file exists. Verify the resource index inside an EXE or DLL separately.
 
-The manifest must contain at least one unique target. Paths may retain environment variables for portability. Manifests normally contain machine-specific paths; review them before committing or sharing. See [`examples/icon-manifest.example.json`](examples/icon-manifest.example.json).
+## Data
 
-## Capture and audit
+The [JSON manifest](examples/icon-manifest.example.json) records folder `IconResource` and shortcut `IconLocation` values. Provide at least one target and avoid duplicates. Paths must be absolute after environment variable expansion. Check for machine-specific paths before sharing a manifest.
+
+Before restoring, the tool backs up affected files, their SHA-256 checksums and the original file and folder attributes.
+
+## Usage
+
+### Save and check assignments
+
+From `Windows_Icon_Recovery`, choose a folder and shortcut with icons already assigned. Run the check again against the same manifest to get JSON results for each target. Exit code `0` means all assignments match, `1` indicates a difference or invalid input.
 
 ```powershell
 .\Export-IconManifest.ps1 `
@@ -42,41 +37,43 @@ The manifest must contain at least one unique target. Paths may retain environme
 .\Test-IconAssignments.ps1 -ManifestPath .\icons.json
 ```
 
-Audit exits `0` when the manifest matches and `1` for any problem or input error. Output is JSON with per-target details.
+### Restore and undo
 
-## Restore and rollback
-
-Preview a restore, then apply it:
+Preview the plan with `-WhatIf`. In this mode, exit code `0` does not confirm a write.
 
 ```powershell
 .\Restore-IconAssignments.ps1 `
   -ManifestPath .\icons.json `
   -BackupRoot "$env:USERPROFILE\Icon Recovery Backups" `
   -WhatIf
+```
 
+If the plan is correct, run the restore. Both restore and undo support `-Confirm`.
+
+```powershell
 .\Restore-IconAssignments.ps1 `
   -ManifestPath .\icons.json `
   -BackupRoot "$env:USERPROFILE\Icon Recovery Backups"
 ```
 
-Restore exits `0` after a successful verification, `2` when preflight finds a conflict, missing target, or missing icon source, and `1` on an execution or post-verification failure. A mid-operation failure triggers automatic rollback.
-
-The returned backup path contains copied files, SHA-256 hashes, and original file/folder attributes. Roll it back explicitly with:
+After applying changes, exit code `0` and `verified=true` confirm a successful restore. Code `2` indicates a conflict or missing target or icon source, and `1` signals an execution or verification error. A failure during the write triggers a rollback attempt. To undo a restore manually, use the backup path returned by the command.
 
 ```powershell
 .\Undo-IconRecovery.ps1 -BackupPath 'C:\Path\To\Backup'
 ```
 
-Both restore and rollback support `-WhatIf` and `-Confirm`. Explorer receives item-level change notifications; the utility does not clear the icon cache or restart Explorer.
+### Troubleshooting
 
-## Test
+- `IconConflict` — compare the manifest with the current icon. If the current icon is correct, update the manifest. To replace it, save the current assignment separately before clearing it manually. Undo cannot recover an assignment cleared before the restore.
+- `AttributeMismatch` — restore reapplies Hidden/System to `desktop.ini` and ReadOnly to the folder.
+- Reopen the folder if the icon looks stale. The tool notifies Explorer about individual changes without clearing its cache or restarting it.
+
+## Development
+
+### Verification
+
+The isolated test covers export, comparison, backup, restore, undo and conflict handling.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-IconRecovery.ps1
 ```
-
-## Troubleshooting
-
-- `IconConflict`: change the manifest intentionally or clear the assignment yourself; the utility will not overwrite it
-- `AttributeMismatch`: run restore to repair `desktop.ini` Hidden/System and folder ReadOnly flags
-- An unchanged visible icon can be an Explorer cache delay; reopen the folder before considering broader cache repair
